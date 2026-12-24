@@ -188,3 +188,38 @@ npm pack --dry-run
 
 Tests run locally without PostgreSQL, S3 or physical keys. The broker repository
 runs end-to-end tests against this checkout, including Chromium and the CLI.
+
+## Opt-in strict owner protocol v3
+
+Use dedicated imports. An app backend may use `StrictRelay` from
+`@handrail/access/strict` for untrusted public records and encrypted boxes.
+Never give it keys, plaintext, control of the trusted app or an execution route.
+A consumer token only pays for relay access.
+
+* On an independently installed workstation use `sealLocal` and
+  `new InstalledFido(confirm, absolutePythonPath)` from `@handrail/access/workstation`.
+  The private, operator-controlled Python environment needs `fido2==2.0.0`.
+  Verify that environment, USB permissions, helper and application through the independent distribution channel.
+  Connect one physical USB key at a time. `confirm` must display the entire supplied
+  string in trusted native code, compare the intended action and return true only
+  for explicit approval. Never use a web page, a remote callback or auto-consent.
+  `enroll()`, `pair(local,id)`, `approve(local,id,ticket,preparedNext?)` and
+  `open(local,id,sealed,nonce => target.freshness(nonce))` are local operations.
+  Use a synchronous private transport for that callback.
+* On the protected target only, use `StrictTarget` from `@handrail/access/target`.
+  A local, durable SQLite file per resource is authoritative. Protect it and
+  the target private key against access, replacement and snapshot restoration.
+  `node:sqlite` is experimental on Node 22. Deny when state is missing.
+  Use `provision`, `begin`, `consume`, `rotate`, `current`, `audit` and `close`.
+  Apply committed changes to local pins via `advance` and durable compare-and-swap.
+* Follow [the v3 contract](https://github.com/c0x65o/handrail-access/blob/main/OWNER3.md)
+  before integrating. Initial physical confirmation covers both distinct USB
+  devices, phone, signing and recovery keys, target, scope and independent
+  update authority. No passcode, web, escrow, legacy or all-lost recovery.
+  Keep the host's update verification and monotonic storage independent.
+  Password handoff is unavailable. Never forward an opened value.
+
+The public synthetic connector vector is `test/support/owner.json`. All fixture
+scalars are reproducible and unsafe outside tests. Regenerate a fresh example
+with `node test/support/owner.mjs` after building. Run the adapter tests with
+the dedicated Python interpreter and `-I test/owner_usb.py`.

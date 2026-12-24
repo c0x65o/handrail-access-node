@@ -1,1 +1,190 @@
-# handrail-access-node
+# @handrail/access
+
+Node.js and browser clients for the [Handrail Access broker](https://github.com/c0x65o/handrail-access).
+This package also includes the trusted workstation CLI. The [Flutter plugin](https://github.com/c0x65o/handrail-access-flutter) lives separately.
+
+## Install
+
+Use Node.js 22.18 or newer. Set `SDK_SHA` to the reviewed 40-character commit SHA.
+Keep development dependencies available for the TypeScript build during Git installation.
+Commit the resulting lockfile.
+
+```sh
+npm install "git+https://github.com/c0x65o/handrail-access-node.git#$SDK_SHA"
+```
+
+## How v2 works
+
+| Term | Meaning |
+| --- | --- |
+| Consumer | A registered app backend, such as an MSP product. Holds a consumer credential. |
+| Tenant | One customer of a consumer, unique per consumer and external ID. |
+| Vault | A random 32-byte root key and its items. Each tenant has one `msp` vault by default. Other scope labels, such as `company:42`, create separate vaults. |
+| Device | `fido2_prf` security key, `mobile_ecdh` phone, or the global `master_escrow` key. |
+| Ceremony | One approval. Your backend begins it, and a person's device finishes it with a ticket valid for ten minutes. |
+| Receipt | A one-use string from a finished ceremony that your backend exchanges for the committed result. |
+
+The person's browser or phone creates the root and wraps it to their security key, their confirmed phone, and the public key of the offline global master. The broker refuses a vault without the master's wrap. The master itself stays in storage.
+
+**A consumer credential can never unseal a vault its owner has set up.** It creates tenants and vaults, begins ceremonies, lists item metadata, manages grant requests and reads the audit trail for its own tenants. Ciphertext and wrapped keys are released only after an enrolled device signs that exact request. Opening them also needs that device.
+
+## Consumer setup
+
+Handrail Manager registers each consumer with the platform token, then injects:
+
+| Variable | Value |
+| --- | --- |
+| `HANDRAIL_ACCESS_URL` | Broker origin |
+| `HANDRAIL_ACCESS_CONSUMER_ID` | Consumer UUID |
+| `HANDRAIL_ACCESS_CONSUMER_SECRET` | 43-character secret, server only |
+| `HANDRAIL_ACCESS_CONSUMER_TOKEN` | Optional replacement for the pair: `<id>.<secret>` |
+
+```ts
+import { PlatformClient } from "@handrail/access";
+const platform = new PlatformClient({ platformToken });
+await platform.register({ externalId: projectId, name, origins: ["https://app.example.com"] });
+await platform.rotate({ consumerId, overlapSeconds: 86400 }); // the old secret works during the overlap
+await platform.disable(consumerId); // also stops open tickets
+```
+
+The secret is returned once and stored only as a hash. `origins` limits which pages can finish this consumer's ceremonies. Leave it empty to allow every related origin. Requests authenticate with `Authorization: Bearer <id>.<secret>`. The broker refuses that header from any browser.
+
+## Backend: `@handrail/access`
+
+```ts
+import { AccessClient } from "@handrail/access";
+const access = AccessClient.fromEnv();
+const tenant = await access.tenants.create({ externalId: msp.id, name: msp.name });
+const vault = await access.vaults.create({ tenantId: tenant.id });
+const who = { vaultId: vault.id, user: user.id };
+
+// Return these to the signed-in owner's phone and browser.
+const forPhone = await access.devices.enroll({ ...who, kind: "mobile_ecdh" });
+const forBrowser = await access.vaults.onboard({ ...who, context: { msp: msp.id } });
+
+// Later, with the receipt the browser sent back:
+const done = await access.ceremonies.verify(receipt);
+if (done.operation !== "onboard" || done.user !== user.id || done.vault.id !== vault.id) throw new Error("mismatch");
+```
+
+Check your own user, vault, operation and `context` on every receipt. `context` is what you passed when you began, so bind record IDs and revisions there.
+
+| Group | Methods |
+| --- | --- |
+| `tenants` | `create`, `list` |
+| `vaults` | `create`, `get`, `list`, `onboard`*, `unlock`* |
+| `ceremonies` | `begin`*, `verify` |
+| `devices` | `enroll`* (new device joins), `approve`* (existing device admits it), `replace`*, `revoke`* |
+| `items` | `list`, `put`*, `update`*, `get`*, `migrate`* |
+| `grants` | `create`, `list`, `revoke`, `redeem` |
+| `recovery` | `exportKit`*, `recover`* |
+| `audit` | `page`, `verified` |
+
+Methods marked * return a ceremony for a person's device to finish.
+
+## Browser: `@handrail/access/browser`
+
+Plain ES modules with no dependencies. The page must be on a related origin and use a hardware FIDO2 key with PRF. Synced passkeys are refused.
+
+```ts
+import * as access from "@handrail/access/browser";
+const { receipt, unlocked } = await access.onboardVault(ceremony, {
+  label: "Daily key",
+  masterId, // recommended: pin the global master's ID
+  confirmDevice: (device, code) => askPerson(`Does your phone show ${code}?`),
+});
+await access.migrateItem(migrateCeremony, items, { vault: unlocked }); // up to 200 items, one touch
+unlocked.lock();
+const { value } = await access.unsealItem(getCeremony, "firewall-1");
+const { token } = await access.approveGrant(grantCeremony); // for the requesting backend only
+await access.downloadRecoveryKit(exportCeremony);
+```
+
+Also exported: `registerFidoKey`, `assertFidoKey`, `unlockVault`, `sealItem`, `joinWithFidoKey`, `waitForDevice`, `refreshCeremony`, `revokeDevice`, `exportRecoveryKit`, `openRecoveryKit`, `pairingCode`, `isSupported`. Device enrollment and replacement are methods on an unlocked vault. PRF output is only ever a non-extractable `CryptoKey`.
+
+The code comparison is the protection against a substituted device. Always ask a person to compare it. `joinWithFidoKey` also takes `confirmExisting`, required when the vault already has devices. Ask "Did you set up this device?" for each one. Security keys have no screen, and whoever enrolled a key chose its label. A first-time owner should see none.
+
+### Trust limits
+
+- The SDKs call the broker directly at a pinned origin. Set `url` only from configuration you ship, never from a response, and do not proxy these calls. Whoever answers them could substitute a vault root for new items.
+- There is no key attestation, so the broker cannot tell a software key from hardware at first setup. Someone holding a consumer credential could set up a vault **before** its owner does. They cannot do this to a vault that is already set up. After setup, show the owner the vault's device list, and treat an unexpected `already_onboarded` as an incident.
+- A compromised page can misuse a vault while it is unlocked. Serve these pages with a strict content security policy.
+
+## Global master (once)
+
+Do this on a trusted, isolated workstation with one cold-storage FIDO2 key and the setup from [First use](#first-use-on-a-trusted-workstation). No vault can be onboarded before it. It cannot be replaced through the API.
+
+```sh
+read -rs -p 'Production ACCESS_BOOTSTRAP> ' ACCESS_BOOTSTRAP; export ACCESS_BOOTSTRAP
+node "$access_cli" master-register
+unset ACCESS_BOOTSTRAP
+```
+
+Keep `master.credential.json` and `master.escrow.json` with your offline records, give consumers the printed ID to pin, and return the key to storage. If an owner loses every daily device, have them join a new one, begin `recovery.recover`, and run `vault-recover` with that ticket. It asks for the code on the new device, then retires every other daily device and grant. `vault-offline kit.json <item>` opens an item from a recovery kit without the broker.
+
+The broker proves that a wrap for the registered master is present. It cannot prove that a malicious client wrapped the real root, so test a recovery kit with the master before relying on escrow.
+
+## v1
+
+Production uses the auto-generated Handrail Access hostname in src/v2/wire.ts. There is no web administration, control-plane API, remote signer or default user. An empty database requires a bootstrap secret and two signed authorizations to establish the first project. After that the first master credential must co-sign every new project. All approved devices in a project can read all its items. Use separate projects for separate trust boundaries.
+
+### First use on a trusted workstation
+
+Use Node 24, Python 3.11+, a local interactive terminal and two distinct USB FIDO2 keys with PIN/user verification and hmac-secret (PRF). Use an isolated workstation, independent of consumer apps. Do not expose bootstrap or the database key to Warden. From a reviewed checkout:
+
+```sh
+npm ci --include=dev
+python3 -m venv ~/.access-tools
+. ~/.access-tools/bin/activate
+python3 -m pip install fido2==2.0.0
+access_cli="$PWD/bin/access.mjs"
+umask 077
+mkdir -p ~/.handrail-credentials
+cd ~/.handrail-credentials
+read -rs -p 'Production ACCESS_BOOTSTRAP> ' ACCESS_BOOTSTRAP
+export ACCESS_BOOTSTRAP
+node "$access_cli" provision clinton/warden
+unset ACCESS_BOOTSTRAP
+```
+
+Retrieve ACCESS_BOOTSTRAP privately from the production secret store as the owner. Connect only the requested key each time. Use the cold-storage key for master and a separate key for daily. The helper cannot verify they are physically different tokens. Both sign the same enrollment within three minutes. If timing out, keep both credential files and retry. After a lost response, use audit to check the outcome first. Protect and back up the public *.credential.json files separately, especially master. Nonresident credentials need the ID in those files. Never discard the master or its PIN.
+
+```sh
+# Point this at an existing private file. No value goes in argv.
+ACCESS_ITEM_FILE=/private/path/to/item node "$access_cli" put clinton/warden first
+node "$access_cli" read clinton/warden first | cmp /private/path/to/item -
+node "$access_cli" audit clinton/warden
+# Export a master-only offline kit to encrypted removable media.
+node "$access_cli" kit clinton/warden /secure/media/kit.json
+node "$access_cli" offline clinton/warden first /secure/media/kit.json | cmp /private/path/to/item -
+# Deliver this one-use bearer secret privately to the intended backend.
+grant=$(node "$access_cli" grant clinton/warden first warden)
+ACCESS_GRANT="$grant" node "$access_cli" redeem clinton/warden first warden | cmp /private/path/to/item -
+unset grant
+```
+
+Use short ASCII tenant/project, item and audience labels (letters, numbers, underscore, hyphen). Items are create-only, up to 48 KiB minus 28 bytes. Use a new item name for rotation. Grants last 60 seconds by default, at most 300. Audience and item are bound to the encrypted payload. Possession of the grant and matching labels is sufficient. Give grants only to the intended process. A lost redemption response requires a fresh approval.
+
+Use spare or enroll followed by project and a fresh local credential name. Use replace followed by project, fresh name and old ID. Use revoke or offboard followed by project and ID from audit. Use recover followed by project and a fresh name to invalidate **every** non-master credential and outstanding grant in that project. Pass a local credential name after the item to read or put with a replacement. Every lifecycle change requires the master. No server override. Revocation stops future broker access. It cannot recall copied plaintext, keys or previously exported backups.
+
+### v1 SDK consumers
+
+```ts
+import {Access} from '@handrail/access'
+const access = new Access('clinton/warden')
+const value = await access.redeem('first', 'warden', oneTimeSecret)
+try { await useItem(value) } finally { value.fill(0) }
+```
+
+The Node Enrollment and Signer interfaces support local hardware adapters. See bin/access.mjs and bin/fido.py. Never forward PRF results to the broker. Access.onboard combines provision and put. They commit separately. If put fails, retry put only.
+
+## Development
+
+```sh
+npm ci --include=dev
+npm test
+npm pack --dry-run
+```
+
+Tests run locally without PostgreSQL, S3 or physical keys. The broker repository
+runs end-to-end tests against this checkout, including Chromium and the CLI.

@@ -1,0 +1,50 @@
+{
+  "name": "@handrail/access",
+  "version": "2.0.0",
+  "description": "Handrail Access Node and browser SDKs and workstation CLI",
+  "main": "dist/index.js",
+  "scripts": {
+    "test": "npm run build && node --test --test-concurrency=1 'test/*.mjs'",
+    "build": "tsc",
+    "prepare": "npm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/c0x65o/handrail-access-node.git"
+  },
+  "bugs": {
+    "url": "https://github.com/c0x65o/handrail-access-node/issues"
+  },
+  "homepage": "https://github.com/c0x65o/handrail-access-node#readme",
+  "type": "module",
+  "types": "dist/index.d.ts",
+  "dependencies": {
+    "@simplewebauthn/server": "^14.2.1",
+    "json-canonicalize": "^3.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "src",
+    "tsconfig.json"
+  ]
+}

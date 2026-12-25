@@ -6,6 +6,7 @@ import {
   createDecipheriv,
   hkdfSync,
 } from "node:crypto";
+import { checkEdit, type Snapshot } from "./catalog.js";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseAuthenticatorData } from "@simplewebauthn/server/helpers";
@@ -193,6 +194,26 @@ export class InstalledFido {
         enc(this.derive(f).getPublicKey()) === f.wrap,
     );
     return this.assert(f, body);
+  }
+  approveVault(
+    before: Snapshot,
+    id: string,
+    t: Ticket,
+    draft: Snapshot,
+  ): Proof {
+    const change = checkEdit(before, draft);
+    review(before.head, t, draft.head);
+    requireStrict(
+      this.confirm(
+        canonical([
+          change.action,
+          change.item,
+          draft.head.policy.scope,
+          hash(draft.head),
+        ]),
+      ) === true,
+    );
+    return this.approve(before.head, id, t, draft.head);
   }
   approve(local: Pin, id: string, t: Ticket, locallyPreparedNext?: Pin): Proof {
     const f = this.factor(local, id),

@@ -213,7 +213,7 @@ A consumer token only pays for relay access.
   Use `provision`, `begin`, `consume`, `rotate`, `current`, `audit` and `close`.
   Apply committed changes to local pins via `advance` and durable compare-and-swap.
 * Follow [the v3 contract](https://github.com/c0x65o/handrail-access/blob/main/OWNER3.md)
-  before integrating. Initial physical confirmation covers both distinct USB
+  before integrating. Initial physical confirmation covers one or two distinct USB
   devices, phone, signing and recovery keys, target, scope and independent
   update authority. No passcode, web, escrow, legacy or all-lost recovery.
   Keep the host's update verification and monotonic storage independent.
@@ -223,3 +223,45 @@ The public synthetic connector vector is `test/support/owner.json`. All fixture
 scalars are reproducible and unsafe outside tests. Regenerate a fresh example
 with `node test/support/owner.mjs` after building. Run the adapter tests with
 the dedicated Python interpreter and `-I test/owner_usb.py`.
+
+### Strict vault (SDK 2.1.0)
+
+On an independent device import `setup`, `edit`, `rekey`, and `OwnerVault` from
+`@handrail/access/vault`. Use a separate StrictTarget and protected state file
+per vault. Use opaque random item IDs. The catalog, scope and public factors
+are visible to storage. Keep secret labels inside encrypted values.
+
+1. Call `setup(scope, [usbFactor, phoneFactor])` once. A second FIDO factor
+   is optional. Compare the complete head fingerprint and every recipient
+   on independent equipment. Each factor pairs with the same head.
+2. Create `vault = new OwnerVault(target, relay)`. Call
+   `await vault.provision(confirmedHash, draft, orderedPairProofs)`.
+   Save the confirmed public records separately. Never reinitialize a lost target.
+3. For USB, use an installed client with an explicit confirmation callback.
+   The caller owns and clears input and returned plaintext buffers.
+
+```js
+const draft = edit(await vault.current(), "create", id, value);
+const change = await vault.apply(draft, requester, usb, factorId);
+const plaintext = await vault.open(id, usb, factorId);
+```
+
+Use `update` for a replacement value and `remove` with no value for logical
+removal. For phone edits, forward the locally prepared draft to the independent
+target. Call `vault.begin(draft,requester,sessionKey)`, obtain a phone approval
+and separate session proof, then `vault.commit(ticket,approval,sessionProof,draft.head,proofs)`.
+Only a committed target change advances the catalog. Replicate that signed
+change to installed clients via `advance` with a protected compare-and-swap.
+Do not trust a head selected by the relay.
+
+For rotation, `await rekey(current, nextFactors, openEntry)` opens each value
+on the surviving trusted device and creates independent fresh item keys. The
+callback must return an owned temporary buffer. Supply pair proofs from added
+factors in order. Retiring a device requires a complete replacement roster
+with a phone and at least one hardware key. A canceled operation leaves
+the current revision intact. The target retires removed identities at commit.
+A lost device may have copied previous values. Rotate upstream credentials too.
+
+The relay's request size applies separately to each encrypted item and to
+the catalog. Stage failures can leave unreferenced ciphertext. Removal does
+not erase previous ciphertext, backups, or values already disclosed.

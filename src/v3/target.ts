@@ -1,3 +1,4 @@
+import { itemPin, catalog, checkEdit } from "./catalog.js";
 // Install on the independent target ONLY. One trusted SQLite file per resource.
 import { DatabaseSync } from "node:sqlite";
 import { sign, type KeyObject } from "node:crypto";
@@ -63,6 +64,7 @@ export class StrictTarget {
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1),head TEXT,clock INTEGER);
+ CREATE TABLE IF NOT EXISTS vault(id INTEGER PRIMARY KEY CHECK(id=1),sealed TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,expires INTEGER);
  CREATE TABLE IF NOT EXISTS counters(id TEXT PRIMARY KEY,value INTEGER);
  CREATE TABLE IF NOT EXISTS retired(key TEXT PRIMARY KEY);
@@ -134,6 +136,10 @@ export class StrictTarget {
         requireStrict(hash(this.state()) === trustedHash);
         return initial;
       }
+      if (initial.policy.operations.includes("vault.manage")) {
+        catalog({ head: initial, sealed });
+        this.db.prepare("INSERT INTO vault VALUES(1,?)").run(canonical(sealed));
+      }
       for (const proof of proofs) this.counter(proof);
       this.db
         .prepare("INSERT INTO state VALUES(1,?,?)")
@@ -146,6 +152,11 @@ export class StrictTarget {
   freshness(challenge: string) {
     dec(challenge, 32);
     return this.sign(message("current", [hash(this.state()), challenge]));
+  }
+  itemFreshness(sealed: Sealed, id: string, challenge: string) {
+    dec(challenge, 32);
+    const entry = itemPin({ head: this.state(), sealed }, id);
+    return this.sign(message("current", [hash(entry), challenge]));
   }
   begin(intent: Intent, next?: Pin): Ticket {
     return this.transaction(() => {
@@ -169,6 +180,7 @@ export class StrictTarget {
         request,
         signature: this.sign(message("challenge", request)),
       };
+      requireStrict(next || !p.operations.includes("vault.manage"));
       review(current, t, next);
       this.db.prepare("DELETE FROM pending WHERE expires<=?").run(issued);
       this.db
@@ -217,6 +229,21 @@ export class StrictTarget {
       requireStrict(ticket.request.mode === "rotate" && next);
       const old = this.take(ticket, approval, sessionProof, next);
       validateRotation(old, rotation);
+      const vault = old.policy.operations.includes("vault.manage");
+      requireStrict(vault === next.policy.operations.includes("vault.manage"));
+      if (vault) {
+        const row = this.db
+          .prepare("SELECT sealed FROM vault WHERE id=1")
+          .get();
+        requireStrict(row);
+        checkEdit(
+          { head: old, sealed: JSON.parse(String(row.sealed)) },
+          { head: next, sealed: rotation.sealed },
+        );
+        this.db
+          .prepare("UPDATE vault SET sealed=? WHERE id=1")
+          .run(canonical(rotation.sealed));
+      }
       for (const proof of rotation.proofs) this.counter(proof);
       for (const f of old.policy.factors)
         if (!next.policy.factors.some((x) => x.id === f.id)) {

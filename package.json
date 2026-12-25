@@ -1,6 +1,6 @@
 {
   "name": "@handrail/access",
-  "version": "2.0.1",
+  "version": "2.1.1",
   "description": "Handrail Access Node and browser SDKs and workstation CLI",
   "main": "dist/index.js",
   "scripts": {
@@ -44,6 +44,10 @@
     "./workstation": {
       "types": "./dist/v3/workstation.d.ts",
       "default": "./dist/v3/workstation.js"
+    },
+    "./vault": {
+      "types": "./dist/v3/vault.d.ts",
+      "default": "./dist/v3/vault.js"
     },
     "./target": {
       "types": "./dist/v3/target.d.ts",

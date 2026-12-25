@@ -105,7 +105,7 @@ export function policy(input: unknown) {
   const phones = f.filter((x) => x.kind === "phone").length;
   requireStrict(
     (p.revision === 1
-      ? p.previous === "genesis" && f.length === 3
+      ? p.previous === "genesis" && phones === 1 && f.length >= 2
       : p.previous !== "genesis") &&
       phones <= 1 &&
       f.length - phones <= 2 &&
@@ -124,7 +124,20 @@ const wrap = z.strictObject({
   ephemeral: point,
   box: binary.length(80),
 });
+export const vaultCatalog = z.strictObject({
+  action: z.enum(["setup", "create", "update", "remove", "rekey"]),
+  item: id,
+  entries: z.array(
+    z.strictObject({
+      id,
+      revision: number,
+      previous: z.union([digest, z.literal("genesis")]),
+      sealHash: digest,
+    }),
+  ),
+});
 const sealed = z.strictObject({
+  catalog: vaultCatalog.optional(),
   policyHash: digest,
   box: binary.min(39),
   wraps: z.array(wrap).max(3),
@@ -135,7 +148,9 @@ export function pin(p: Policy, s: Sealed): Pin {
   const checked = policy(p),
     data = sealed.parse(s);
   requireStrict(
-    data.policyHash === hash(checked) &&
+    (data.catalog === undefined ||
+      canonical(checked.operations) === '["vault.manage"]') &&
+      data.policyHash === hash(checked) &&
       canonical(data.wraps.map((x) => x.id)) ===
         canonical(checked.factors.map((x) => x.id)),
   );

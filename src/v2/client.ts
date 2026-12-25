@@ -12,6 +12,8 @@ import {
   type DeviceKind,
   type GrantRequest,
   type ItemMetadata,
+  type MasterCeremony,
+  type MasterStatus,
   type Operation,
   type VaultSummary,
 } from "./wire.js";
@@ -112,6 +114,11 @@ export class AccessClient {
     return this.#post<Ceremony>("ceremonies/begin", { ...r, operation });
   }
 
+  readonly master = {
+    status: () => this.#post<MasterStatus>("master/status"),
+    /** Only an explicitly allowlisted consumer can mint a setup ticket. */
+    begin: () => this.#post<MasterCeremony>("master/ceremony/begin"),
+  };
   readonly tenants = {
     /** Idempotent for this consumer and external ID. */
     create: (r: { externalId: string; name?: string }) =>

@@ -14,6 +14,19 @@ export type DeviceRecord = {
   agreement: string;
   credentialId?: string;
 };
+export type MasterStatus = { registered: boolean; id: string | null };
+export type MasterCeremony = {
+  ticket: string;
+  rpId: string;
+  expiresAt: string;
+};
+export type MasterRegistration = {
+  registered: true;
+  id: string;
+  device: DeviceRecord;
+  keyBox: string;
+  credential: { credentialId: string; publicKey: string; label: string };
+};
 export type PublicDevice = DeviceRecord & { id: string };
 export type Wrap = { device: string; ephemeral: string; box: string };
 export type SealedItem = {

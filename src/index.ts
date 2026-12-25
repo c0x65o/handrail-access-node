@@ -17,6 +17,11 @@ import {
 import { baseUrl } from "./v2/wire.js";
 export * from "./common.js";
 export * from "./v2/client.js";
+export type {
+  MasterStatus,
+  MasterCeremony,
+  MasterRegistration,
+} from "./v2/wire.js";
 export interface Signer {
   id: string;
   sign(message: string): Promise<{ proof: Proof; key?: Buffer }>;

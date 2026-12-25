@@ -30,6 +30,9 @@ import {
   type DeviceRecord,
   type FinishResult,
   type ItemMetadata,
+  type MasterCeremony,
+  type MasterRegistration,
+  type MasterStatus,
   type Proof,
   type PublicDevice,
   type RecoveryKit,
@@ -41,6 +44,9 @@ export { AccessError, pairingCode } from "./v2/wire.js";
 export type {
   Ceremony,
   ItemMetadata,
+  MasterCeremony,
+  MasterRegistration,
+  MasterStatus,
   PublicDevice,
   RecoveryKit,
   Sensitivity,
@@ -155,10 +161,36 @@ export async function registerFidoKey(
 ): Promise<PendingFidoKey> {
   ensure(isSupported(), "webauthn_unavailable", 400);
   const known = [...ceremony.vault.devices, ...ceremony.vault.candidates];
-  const name = o.userName ?? o.label;
+  const { credentialId, publicKey } = await createFidoCredential(
+    ceremony.rpId,
+    o.userName ?? o.label,
+    known,
+    "discouraged",
+  );
+  const pair = await createAgreement();
+  const device: DeviceRecord = {
+    kind: "fido2_prf",
+    label: o.label,
+    publicKey,
+    agreement: pair.agreement,
+    credentialId,
+  };
+  return {
+    device,
+    id: await deviceId(device),
+    sealTo: (prf) => pair.sealTo(prf, credentialId),
+  };
+}
+
+async function createFidoCredential(
+  rpId: string,
+  name: string,
+  known: PublicDevice[],
+  residentKey: "required" | "discouraged",
+) {
   const credential = (await navigator.credentials.create({
     publicKey: {
-      rp: { id: ceremony.rpId, name: "Handrail Access" },
+      rp: { id: rpId, name: "Handrail Access" },
       user: { id: random(), name, displayName: name },
       // No attestation is used. The next assertion signs the server's ticket.
       challenge: random(),
@@ -166,7 +198,7 @@ export async function registerFidoKey(
       authenticatorSelection: {
         authenticatorAttachment: "cross-platform",
         userVerification: "required",
-        residentKey: "discouraged",
+        residentKey,
       },
       excludeCredentials: known
         .filter((d) => d.credentialId)
@@ -187,20 +219,74 @@ export async function registerFidoKey(
     credential.response as AuthenticatorAttestationResponse
   ).getPublicKey();
   ensure(spki, "unsupported_key", 400);
+  return { credentialId: encode(credential.rawId), publicKey: encode(spki) };
+}
+
+/** Register the single v2 escrow master. Only the short-lived ticket enters the page. */
+export async function registerMaster(
+  ceremony: MasterCeremony,
+  options: Options & { label?: string } = {},
+): Promise<MasterRegistration> {
+  ensure(isSupported(), "webauthn_unavailable", 400);
+  const rpId = options.rpId ?? brokerHost;
+  ensure(ceremony.rpId === rpId, "rp_mismatch");
+  const url = baseUrl(options.url ?? "https://" + rpId);
+  const label = options.label ?? "Cold-storage master FIDO2 key";
+  ensure(
+    label.length > 0 &&
+      label.length <= 200 &&
+      !label.includes("\0") &&
+      label.isWellFormed(),
+    "invalid_label",
+    400,
+  );
+  const { credentialId, publicKey } = await createFidoCredential(
+    rpId,
+    label,
+    [],
+    "required",
+  );
+  const credential = { credentialId, publicKey, label };
   const pair = await createAgreement();
-  const credentialId = encode(credential.rawId);
   const device: DeviceRecord = {
-    kind: "fido2_prf",
-    label: o.label,
-    publicKey: encode(spki),
+    kind: "master_escrow",
+    ...credential,
     agreement: pair.agreement,
-    credentialId,
   };
-  return {
+  const id = await deviceId(device);
+  const { ticket } = ceremony;
+  const challenge = await challengeOf("master", ticket, id, {
+    op: "join",
     device,
-    id: await deviceId(device),
-    sealTo: (prf) => pair.sealTo(prf, credentialId),
-  };
+  });
+  const assertion = await assertFidoKey({
+    rpId,
+    challenge,
+    credentialIds: [credentialId],
+  });
+  ensure(assertion.credentialId === credentialId, "credential_mismatch");
+  const keyBox = await pair.sealTo(assertion.prf, credentialId);
+  // The broker cannot replace a master. Test the sealed key before committing.
+  await openAgreement(assertion.prf, { ...device, id }, keyBox);
+  const result = await post<MasterStatus>(url, "master/ceremony/finish", {
+    ticket,
+    device,
+    proof: assertion.proof,
+    keyBox,
+  });
+  ensure(
+    result?.registered === true && result.id === id,
+    "invalid_response",
+    502,
+  );
+  return { registered: true, id, device, keyBox, credential };
+}
+
+export function downloadMasterEscrow(
+  { id, device, keyBox, credential }: MasterRegistration,
+  filename = "master.escrow.json",
+) {
+  downloadJson({ id, device, keyBox, credential }, filename);
 }
 
 /**
@@ -648,17 +734,23 @@ export async function downloadRecoveryKit(
   o: Options & { deviceId?: string; filename?: string } = {},
 ) {
   const out = await exportRecoveryKit(c, o);
+  downloadJson(
+    out.kit,
+    o.filename ??
+      `handrail-access-${out.kit.vaultId}-${out.kit.head.slice(0, 8)}.json`,
+  );
+  return out;
+}
+
+function downloadJson(value: object, filename: string) {
   const url = URL.createObjectURL(
-    new Blob([JSON.stringify(out.kit, null, 2)], { type: "application/json" }),
+    new Blob([JSON.stringify(value, null, 2)], { type: "application/json" }),
   );
   const a = document.createElement("a");
   a.href = url;
-  a.download =
-    o.filename ??
-    `handrail-access-${out.kit.vaultId}-${out.kit.head.slice(0, 8)}.json`;
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  return out;
 }
 /** Open one item from a saved kit with a security key it was wrapped to. */
 export async function openRecoveryKit(

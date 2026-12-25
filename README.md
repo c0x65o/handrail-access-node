@@ -44,7 +44,7 @@ import { PlatformClient } from "@handrail/access";
 const platform = new PlatformClient({ platformToken });
 await platform.register({ externalId: projectId, name, origins: ["https://app.example.com"] });
 await platform.rotate({ consumerId, overlapSeconds: 86400 }); // the old secret works during the overlap
-await platform.disable(consumerId); // also stops open tickets
+await platform.disable(consumerId); // also stops open vault tickets
 ```
 
 The secret is returned once and stored only as a hash. `origins` limits which pages can finish this consumer's ceremonies. Leave it empty to allow every related origin. Requests authenticate with `Authorization: Bearer <id>.<secret>`. The broker refuses that header from any browser.
@@ -112,7 +112,49 @@ The code comparison is the protection against a substituted device. Always ask a
 
 ## Global master (once)
 
-Do this on a trusted, isolated workstation with one cold-storage FIDO2 key and the setup from [First use](#first-use-on-a-trusted-workstation). No vault can be onboarded before it. It cannot be replaced through the API.
+Register once before onboarding any v2 vault. Browser and workstation
+registration share a permanent lock. There is no API to replace this key.
+
+### Browser enrollment
+
+No terminal or checkout is required for the operator. Configure the broker's
+`ACCESS_MASTER_BOOTSTRAP_CONSUMERS` with the trusted consumer UUID or external
+ID and `ACCESS_RELATED_ORIGINS` with the exact HTTPS page origin. Use a trusted
+browser and page with a single dedicated roaming FIDO2 key supporting resident
+credentials, user verification and PRF.
+
+On the server, restrict the begin endpoint to the authorized owner and protect
+it against CSRF. Check `await access.master.status()` to display the current ID
+or offer enrollment. On explicit setup, return only `await access.master.begin()`
+with `Cache-Control: no-store`. Treat this ten-minute ticket as sensitive. Keep
+consumer credentials, bootstrap and platform tokens off the page.
+
+```ts
+import { registerMaster, downloadMasterEscrow } from "@handrail/access/browser";
+import type { MasterCeremony } from "@handrail/access/browser";
+
+async function enrollColdKey(ceremony: MasterCeremony) {
+  const result = await registerMaster(ceremony);
+  downloadMasterEscrow(result);
+  return result.id;
+}
+```
+
+Call from a user gesture. The page creates the resident credential, obtains a
+verified assertion and tests the PRF-sealed agreement key before submission.
+The browser handles transient key material. Only public records and the sealed
+key box enter the download. Trust all scripts on the enrollment page. Do not
+store the ticket, PRF or private key in browser storage or logs.
+
+Save `master.escrow.json` securely offline. Compare the returned ID against
+server status and pin it, then disconnect the key. On a lost response or
+`409 master_already_registered`, refresh status before any further action.
+Investigate an unexpected ID. A registered master cannot be overwritten.
+This is the v2 escrow workflow. Strict owner v3 has no master.
+
+### Workstation alternative
+
+Use a trusted, isolated workstation with one cold-storage FIDO2 key and the setup from [First use](#first-use-on-a-trusted-workstation).
 
 ```sh
 read -rs -p 'Production ACCESS_BOOTSTRAP> ' ACCESS_BOOTSTRAP; export ACCESS_BOOTSTRAP

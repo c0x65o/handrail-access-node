@@ -222,6 +222,10 @@ export function mobileEnrollment(
 }
 export {
   workstationInvitation,
+  workstationScope,
+  profileTarget,
+  verifyProfileHeartbeat,
+  publishProfileHeartbeat,
   profileRelay,
   type ProfileIdentity,
 } from "./v3/profiles.js";

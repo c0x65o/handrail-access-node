@@ -329,3 +329,32 @@ A lost device may have copied previous values. Rotate upstream credentials too.
 The relay's request size applies separately to each encrypted item and to
 the catalog. Stage failures can leave unreferenced ciphertext. Removal does
 not erase previous ciphertext, backups, or values already disclosed.
+
+### Managed dual.1 routing
+
+On the application server, use `AccessClient.fromEnv().profiles` with the
+Secure Access consumer configuration. Derive the five strings in
+`{app, organization, tenant, account, actor}` from the authenticated owner
+and authorized tenant. Call `status(identity)` to discover routing. Only an
+explicit owner POST should call `invite(identity)`. The private invitation
+expires after five minutes and issuing another invalidates the earlier one.
+Do not put it in URLs, logs, analytics, or command-line arguments.
+
+On the installed workstation use `workstationInvitation(pinnedUrl, ticket)`.
+Call `inspect()`, confirm the customer and account locally, and call
+`workstationScope(preview, localPublicKey, independentUpdatePublicKey)`.
+Persist the scope, new local target key and fresh relay secret from `nonce()`
+privately before `claim(preview.id, hash(scope), secret)`. The result is a
+scoped StrictRelay. Reopen it with `profileRelay(pinnedUrl, secret)`. Claim
+is exclusively for routing. Actual vault creation still requires the local
+dual.1 pairing procedure and both hardware proofs. Preserve existing
+checkpoints even if the directory reports that a profile is missing.
+
+Use `publishProfileHeartbeat(url, secret, scope, report, sign)` with a
+synchronous local target signature callback and only public status metadata.
+A null report indicates a connected client awaiting pairing. Check linked
+responses with `verifyProfileHeartbeat(identity, linked)` and validate the
+application report schema. A missing, malformed, or expired report cannot
+establish current enrollment. The broker controls routing and can suppress
+or substitute directory entries. Status is for display only. Never derive
+a trusted local pin, recovery authority or execution permission from it.

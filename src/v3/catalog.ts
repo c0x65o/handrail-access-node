@@ -41,7 +41,10 @@ export function catalog({ head, sealed }: Snapshot) {
   let last = "";
   for (const row of c.entries) {
     requireStrict(
-      row.id > last && row.revision > 1 && row.revision <= p.revision,
+      !!row.offlineHash === !!p.offline &&
+        row.id > last &&
+        row.revision > 1 &&
+        row.revision <= p.revision,
     );
     itemPolicy(p, row);
     last = row.id;
@@ -79,14 +82,20 @@ export function checkEdit(before: Snapshot, after: Snapshot) {
         c.entries.length === old.length &&
         old.every((x) => {
           const y = index.get(x.id);
-          return y && updated(y) && y.sealHash !== x.sealHash;
+          return (
+            y &&
+            updated(y) &&
+            y.sealHash !== x.sealHash &&
+            (!p.offline || x.offlineHash !== y.offlineHash)
+          );
         }),
     );
   } else {
     const prior = old.find((x) => x.id === c.item),
       row = index.get(c.item);
     requireStrict(
-      c.action !== "setup" &&
+      (!p.offline || hash(p.offline) === hash(before.head.policy.offline)) &&
+        c.action !== "setup" &&
         canonical(p.factors) === canonical(before.head.policy.factors) &&
         (c.action === "create" ? !prior : !!prior) &&
         (c.action === "remove"

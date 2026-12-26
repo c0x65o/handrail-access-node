@@ -1,0 +1,14 @@
+{
+  "scope": {
+    "app": "fixture",
+    "tenant": "company",
+    "resource": "item",
+    "target": "independent",
+    "audience": "fixture-service",
+    "targetKey": "BFSp7HtAol0bU4iaRQpQjDbIruVv9leFalczwpURUcvjUf55USOwjDPTdVwwkRhOfAgcb0Hyco51Mpz2ZppHZDA",
+    "updateKey": "BGtZexHQTPIHpf-IRtjJN09yHyOaoxefP1ErQSo4MYl20KPCdqS3YDT2KFax9CRYlqSkrhelUToD7sf5tiBS820"
+  },
+  "head": "cFbv-r1LJpCrRGH7J6JfIH5KefA293iJb2fiYuj7dsk",
+  "revision": 2,
+  "recipientHash": "G-ANqc1Oah10KBxy0eapeRT6Tf7vNlymv-ZVDe2OU4U"
+}

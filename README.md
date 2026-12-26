@@ -3,6 +3,28 @@
 Node.js and browser clients for the [Handrail Access broker](https://github.com/c0x65o/handrail-access).
 This package also includes the trusted workstation CLI. The [Flutter plugin](https://github.com/c0x65o/handrail-access-flutter) lives separately.
 
+## Strict owner v3 with offline recovery
+
+For a new `dual.1` vault choose the biometric phone by default or the single
+paired UV/PRF USB key online. Offline recovery requires both the same USB
+credential and a unique recovery password of at least 16 characters. There
+is no master, grant, ordinary browser path or automatic legacy fallback.
+
+The installed workstation uses `@handrail/access/workstation` and
+`@handrail/access/vault`. Use `InstalledFido(confirm, absolutePython, localPin)`
+with a trusted native confirmation and local PIN callback. Enroll once with
+`enrollRecovery` and `setupDual`. Verify the independent pin before using
+`OwnerVault.currentDual`. Each `edit` prepares separate online and offline
+ciphertext. Only the independent executor runs `StrictTarget`. Use
+`OwnerVault.backup` and `StrictTarget.acceptBackup` for unattended export,
+then `inspectOffline` and `readOffline` for local read-only recovery.
+The public synthetic vector is in `test/support/offline.json`, with its
+separate test checkpoint in `test/support/checkpoint.json`.
+
+Follow the [portable contract](https://github.com/c0x65o/handrail-access/blob/main/DUAL.md)
+for independent pins, trusted installation, lifecycle and old-copy limits.
+The other profiles below remain separate for existing accounts.
+
 ## Install
 
 Use Node.js 22.18 or newer. Set `SDK_SHA` to the reviewed 40-character commit SHA.

@@ -13,10 +13,21 @@ RP = "owner.access.invalid"
 
 
 class Interaction(UserInteraction):
+    def __init__(self, request):
+        self.gui = "pin" in request
+        self.pin = request.get("pin")
+
     def prompt_up(self):
+        if self.gui:
+            return
         print("Touch the paired USB key", file=sys.stderr)
 
     def request_pin(self, permissions, rp_id):
+        if self.gui:
+            pin, self.pin = self.pin, None
+            if not isinstance(pin, str) or not pin:
+                raise RuntimeError("Local PIN required")
+            return pin
         return getpass.getpass("USB key PIN> ")
 
 
@@ -24,7 +35,7 @@ def run(req):
     devices = list(CtapHidDevice.list_devices())
     if len(devices) != 1:
         raise RuntimeError("Connect exactly one USB authenticator")
-    client = Fido2Client(devices[0], DefaultClientDataCollector("https://" + RP), Interaction())
+    client = Fido2Client(devices[0], DefaultClientDataCollector("https://" + RP), Interaction(req))
     if req["action"] == "create":
         reg = client.make_credential({
             "rp": {"id": RP, "name": "Access owner v3"},
@@ -45,8 +56,9 @@ def run(req):
         "rpId": RP, "challenge": req["challenge"], "userVerification": "required",
         "allowCredentials": [{"type": "public-key", "id": req["id"]}],
     }
-    if req["action"] == "derive":
-        salt = hashlib.sha256(b"access.owner.3.wrap").digest()
+    if req["action"] in ("derive", "offline"):
+        purpose = b"access.offline.1" if req["action"] == "offline" else b"access.owner.3.wrap"
+        salt = hashlib.sha256(purpose).digest()
         options["extensions"] = {"prf": {"eval": {"first": enc(salt)}}}
     elif req["action"] != "assert":
         raise ValueError("Invalid operation")
@@ -56,7 +68,7 @@ def run(req):
     a = result.response
     out = {"kind": "fido", "id": req["id"], "client": enc(a.client_data),
            "auth": enc(a.authenticator_data), "signature": enc(a.signature)}
-    if req["action"] == "derive":
+    if req["action"] in ("derive", "offline"):
         out["secret"] = enc(result.client_extension_results.prf.results.first)
     return out
 

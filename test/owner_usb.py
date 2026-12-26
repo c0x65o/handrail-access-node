@@ -20,6 +20,14 @@ class UsbTest(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     adapter.run({"action": "create"})
 
+    def test_gui_pin_never_falls_back_to_console(self):
+        gui = adapter.Interaction({"pin": "fixture"})
+        self.assertEqual(gui.request_pin(None, None), "fixture")
+        with self.assertRaises(RuntimeError):
+            gui.request_pin(None, None)
+        with self.assertRaises(RuntimeError):
+            adapter.Interaction({"pin": None}).request_pin(None, None)
+
     def test_approval_does_not_request_prf(self):
         credential = bytes(32)
         challenge = enc(bytes(range(32)))
@@ -37,6 +45,14 @@ class UsbTest(unittest.TestCase):
             self.assertEqual(options.allow_credentials[0].id, credential)
             self.assertIsNone(options.extensions)
             self.assertNotIn("secret", result)
+            response.client_extension_results = SimpleNamespace(
+                prf=SimpleNamespace(results=SimpleNamespace(first=bytes(32))))
+            for action, purpose in [("derive", b"access.owner.3.wrap"), ("offline", b"access.offline.1")]:
+                result = adapter.run({"action": action, "id": enc(credential), "challenge": challenge})
+                options = get.call_args.args[0]
+                self.assertEqual(options["extensions"]["prf"]["eval"]["first"],
+                                 enc(adapter.hashlib.sha256(purpose).digest()))
+                self.assertEqual(result["secret"], enc(bytes(32)))
             with self.assertRaises(ValueError):
                 adapter.run({"action": "assert", "id": enc(b"other"), "challenge": challenge})
 

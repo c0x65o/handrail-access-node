@@ -1,3 +1,9 @@
+import {
+  anchor,
+  inspectOffline,
+  describe,
+  type Certificate,
+} from "./offline.js";
 import { itemPin, catalog, checkEdit } from "./catalog.js";
 // Install on the independent target ONLY. One trusted SQLite file per resource.
 import { DatabaseSync } from "node:sqlite";
@@ -46,6 +52,10 @@ export function advance(current: Pin, c: Change) {
   validateRotation(current, rotation);
   review(current, ticket, rotation.next, committed);
   owner(current, ticket, approval);
+  if (current.policy.offline)
+    requireStrict(
+      rotation.next.policy.factors.some((f) => f.id === approval.id),
+    );
   signature(
     current.policy.scope.targetKey,
     message("commit", [ticket.request, committed]),
@@ -65,6 +75,7 @@ export class StrictTarget {
     this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1),head TEXT,clock INTEGER);
  CREATE TABLE IF NOT EXISTS vault(id INTEGER PRIMARY KEY CHECK(id=1),sealed TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS recovery(id INTEGER PRIMARY KEY CHECK(id=1),created INTEGER NOT NULL,suspended TEXT,exported INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,expires INTEGER);
  CREATE TABLE IF NOT EXISTS counters(id TEXT PRIMARY KEY,value INTEGER);
  CREATE TABLE IF NOT EXISTS retired(key TEXT PRIMARY KEY);
@@ -140,6 +151,10 @@ export class StrictTarget {
         catalog({ head: initial, sealed });
         this.db.prepare("INSERT INTO vault VALUES(1,?)").run(canonical(sealed));
       }
+      if (initial.policy.offline) {
+        requireStrict(initial.policy.operations[0] === "vault.manage");
+        this.db.prepare("INSERT INTO recovery VALUES(1,?,NULL,0)").run(now());
+      }
       for (const proof of proofs) this.counter(proof);
       this.db
         .prepare("INSERT INTO state VALUES(1,?,?)")
@@ -155,8 +170,65 @@ export class StrictTarget {
   }
   itemFreshness(sealed: Sealed, id: string, challenge: string) {
     dec(challenge, 32);
-    const entry = itemPin({ head: this.state(), sealed }, id);
+    const head = this.state();
+    requireStrict(!head.policy.offline);
+    const entry = itemPin({ head, sealed }, id);
     return this.sign(message("current", [hash(entry), challenge]));
+  }
+  private snapshot(head: Pin) {
+    const row = this.db.prepare("SELECT sealed FROM vault WHERE id=1").get();
+    requireStrict(row);
+    return { head, sealed: JSON.parse(String(row.sealed)) as Sealed };
+  }
+  private recovery() {
+    const row = this.db.prepare("SELECT * FROM recovery WHERE id=1").get();
+    requireStrict(row);
+    return {
+      created: Number(row.created),
+      exported: Number(row.exported),
+      suspended: row.suspended === null ? null : String(row.suspended),
+    };
+  }
+  suspension() {
+    return this.recovery().suspended;
+  }
+  backupFloor() {
+    return this.recovery().exported;
+  }
+  // Record only after durable staging. No secret or user prompt is needed.
+  acceptBackup(file: unknown, previousRevision: number) {
+    return this.transaction(() => {
+      const head = this.state(),
+        r = this.recovery();
+      requireStrict(
+        !r.suspended &&
+          previousRevision === r.exported &&
+          head.policy.revision > r.exported,
+      );
+      const { snapshot } = inspectOffline(file, anchor(head));
+      requireStrict(
+        hash(snapshot.manifest) ===
+          hash(describe(this.snapshot(head), r.created)),
+      );
+      this.db
+        .prepare("UPDATE recovery SET exported=? WHERE id=1")
+        .run(head.policy.revision);
+      this.log(["backup", head.policy.revision, hash(snapshot.manifest)]);
+      return anchor(head);
+    });
+  }
+  certificate(): Certificate {
+    return this.transaction(() => {
+      const head = this.state(),
+        r = this.recovery();
+      requireStrict(head.policy.offline && !r.suspended);
+      const manifest = describe(this.snapshot(head), r.created);
+      return {
+        manifest,
+        recipient: head.policy.offline,
+        signature: this.sign(message("offline.snapshot", manifest)),
+      };
+    });
   }
   begin(intent: Intent, next?: Pin): Ticket {
     return this.transaction(() => {
@@ -180,7 +252,25 @@ export class StrictTarget {
         request,
         signature: this.sign(message("challenge", request)),
       };
-      requireStrict(next || !p.operations.includes("vault.manage"));
+      requireStrict(
+        next || !p.operations.includes("vault.manage") || p.offline,
+      );
+      if (p.offline) {
+        const lost = this.suspension();
+        if (next) {
+          additions(current, next);
+          if (lost)
+            requireStrict(!next.policy.factors.some((f) => f.id === lost));
+        } else {
+          requireStrict(!lost || intent.operation === "vault.read");
+          if (intent.operation !== "vault.suspend") {
+            const row = catalog(this.snapshot(current)).entries.find(
+              (x) => x.id === intent.item,
+            );
+            requireStrict(row && row.revision === intent.version);
+          }
+        }
+      }
       review(current, t, next);
       this.db.prepare("DELETE FROM pending WHERE expires<=?").run(issued);
       this.db
@@ -195,6 +285,7 @@ export class StrictTarget {
     const current = this.state();
     review(current, t, next);
     owner(current, t, a);
+    if (current.policy.offline) requireStrict(a.id !== this.suspension());
     this.counter(a);
     signature(
       t.request.intent.sessionKey,
@@ -209,11 +300,59 @@ export class StrictTarget {
     this.db.prepare("UPDATE state SET clock=?").run(now());
     return current;
   }
+  suspend(t: Ticket, a: Proof, sessionProof: string, lost: string) {
+    return this.transaction(() => {
+      const i = t.request.intent;
+      requireStrict(
+        t.request.mode === "execute" &&
+          i.operation === "vault.suspend" &&
+          i.payloadHash === hash(["suspend", lost]) &&
+          lost !== a.id,
+      );
+      const head = this.take(t, a, sessionProof);
+      requireStrict(
+        head.policy.offline &&
+          !this.suspension() &&
+          head.policy.factors.some((f) => f.id === lost),
+      );
+      this.db.prepare("UPDATE recovery SET suspended=? WHERE id=1").run(lost);
+      this.db.exec("DELETE FROM pending");
+      this.log(["suspend", t.request, a.id, lost]);
+    });
+  }
+  consumeRead(
+    t: Ticket,
+    a: Proof,
+    sessionProof: string,
+    expected: Intent,
+    challenge: string,
+  ) {
+    return this.transaction(() => {
+      dec(challenge, 32);
+      requireStrict(
+        expected.operation === "vault.read" &&
+          expected.item &&
+          expected.payloadHash === hash(["read", challenge]) &&
+          hash(expected) === hash(t.request.intent),
+      );
+      const head = this.take(t, a, sessionProof);
+      requireStrict(head.policy.offline);
+      const entry = itemPin(this.snapshot(head), expected.item);
+      this.log(["read", t.request, a.id]);
+      return this.sign(message("current", [hash(entry), challenge]));
+    });
+  }
   // Only the trusted executor may use this return value, immediately, once.
   consume(t: Ticket, a: Proof, sessionProof: string, expected: Intent) {
     return this.transaction(() => {
       requireStrict(hash(expected) === hash(t.request.intent));
-      this.take(t, a, sessionProof);
+      const current = this.take(t, a, sessionProof);
+      if (current.policy.offline)
+        requireStrict(
+          ["vault.ai", "vault.session", "vault.ssh"].includes(
+            expected.operation,
+          ) && !this.suspension(),
+        );
       this.log(["consume", t.request, a.id]);
       return structuredClone(t.request);
     });
@@ -257,6 +396,24 @@ export class StrictTarget {
           );
       const committed = now();
       requireStrict(committed < ticket.request.expires);
+      if (old.policy.offline) {
+        requireStrict(next.policy.factors.some((f) => f.id === approval.id));
+        const lost = this.suspension();
+        if (lost)
+          requireStrict(!next.policy.factors.some((f) => f.id === lost));
+        const r = next.policy.offline!;
+        if (hash(r) !== hash(old.policy.offline)) {
+          for (const key of [old.policy.offline.key, old.policy.offline.salt])
+            this.db.prepare("INSERT OR IGNORE INTO retired VALUES(?)").run(key);
+          for (const key of [r.key, r.salt])
+            requireStrict(
+              !this.db.prepare("SELECT key FROM retired WHERE key=?").get(key),
+            );
+        }
+        this.db
+          .prepare("UPDATE recovery SET created=?,suspended=NULL WHERE id=1")
+          .run(committed);
+      }
       const ack = this.sign(message("commit", [ticket.request, committed]));
       const change = { ticket, approval, rotation, committed, ack };
       this.db

@@ -78,7 +78,7 @@ export const factorSchema = z.strictObject({
   wrap: point,
 });
 export type Factor = z.infer<typeof factorSchema>;
-const scope = z.strictObject({
+export const scope = z.strictObject({
   app: id,
   tenant: id,
   resource: id,
@@ -87,7 +87,34 @@ const scope = z.strictObject({
   targetKey: point,
   updateKey: point,
 });
+export const recipientSchema = z.strictObject({
+  format: z.literal("dual.1"),
+  id: binary.min(22).max(1366),
+  sign: point,
+  key: point,
+  salt: digest,
+  parent: z.union([digest, z.literal("genesis")]),
+  proof: z.strictObject({
+    kind: z.literal("fido"),
+    id: binary,
+    signature: binary.max(100),
+    client: binary.max(1024),
+    auth: binary.max(512),
+  }),
+});
+export type Recipient = z.infer<typeof recipientSchema>;
+export function validateRecipient(s: Policy["scope"], input: Recipient) {
+  const r = recipientSchema.parse(input);
+  requireStrict(new Set([s.targetKey, s.updateKey, r.key, r.sign]).size === 4);
+  verifyFactor(
+    { kind: "fido", sign: r.sign, id: r.id, wrap: r.key },
+    message("offline.enroll", [s, r.parent, r.id, r.salt, r.key]),
+    r.proof,
+  );
+  return r;
+}
 const policySchema = z.strictObject({
+  offline: recipientSchema.optional(),
   v: z.literal(3),
   scope,
   revision: number,
@@ -117,6 +144,24 @@ export function policy(input: unknown) {
       ]) &&
       unique(p.operations),
   );
+  if (p.offline) {
+    const r = validateRecipient(p.scope, p.offline);
+    requireStrict(
+      f.length === 2 &&
+        f[0].kind === "phone" &&
+        f[1].kind === "fido" &&
+        f[1].id === r.id &&
+        f[1].sign === r.sign &&
+        !f.some((x) => [x.sign, x.wrap].includes(r.key)) &&
+        p.revision === p.credentialVersion &&
+        p.maxSeconds === 60 &&
+        (p.revision !== 1 || r.parent === "genesis") &&
+        (canonical(p.operations) === '["vault.manage"]' ||
+          (p.operations.length === 2 &&
+            p.operations[0] === "vault.entry" &&
+            p.operations[1].startsWith("id."))),
+    );
+  }
   return p;
 }
 const wrap = z.strictObject({
@@ -133,6 +178,7 @@ export const vaultCatalog = z.strictObject({
       revision: number,
       previous: z.union([digest, z.literal("genesis")]),
       sealHash: digest,
+      offlineHash: digest.optional(),
     }),
   ),
 });
@@ -173,6 +219,19 @@ export function additions(old: Pin, next: Pin) {
       hash(a.scope) === hash(b.scope) &&
       old.sealHash !== next.sealHash,
   );
+  requireStrict(!!a.offline === !!b.offline);
+  if (a.offline && b.offline) {
+    requireStrict(
+      canonical(a.operations) === canonical(b.operations) &&
+        b.factors.some((f) => a.factors.some((x) => hash(f) === hash(x))),
+    );
+    if (hash(a.offline) !== hash(b.offline))
+      requireStrict(
+        b.offline.parent === hash(old) &&
+          b.offline.salt !== a.offline.salt &&
+          b.offline.key !== a.offline.key,
+      );
+  }
   return b.factors.filter((f) => {
     if (a.factors.some((x) => hash(x) === hash(f))) return false;
     requireStrict(
@@ -185,7 +244,16 @@ export function additions(old: Pin, next: Pin) {
     return true;
   });
 }
+export const vaultActions = [
+  "vault.ai",
+  "vault.ssh",
+  "vault.session",
+  "vault.read",
+  "vault.suspend",
+] as const;
 const intent = z.strictObject({
+  item: id.optional(),
+  version: number.optional(),
   operation: id,
   payloadHash: digest,
   requester: id,
@@ -231,12 +299,27 @@ export function review(local: Pin, input: Ticket, next?: Pin, at = now()) {
       i.seconds <= p.maxSeconds,
   );
   signature(p.scope.targetKey, message("challenge", r), t.signature);
+  const scoped = !!p.offline && r.mode === "execute";
+  if (scoped) {
+    requireStrict(
+      p.operations[0] === "vault.manage" &&
+        i.item &&
+        i.version &&
+        vaultActions.some((a) => a === i.operation),
+    );
+    if (i.operation === "vault.suspend")
+      requireStrict(
+        i.item === "all" &&
+          i.version === p.revision &&
+          p.factors.some((f) => hash(["suspend", f.id]) === i.payloadHash),
+      );
+  } else requireStrict(i.item === undefined && i.version === undefined);
   if (r.mode === "rotate") {
     requireStrict(
       next && i.operation === "rotate" && i.payloadHash === hash(next),
     );
     additions(local, next);
-  } else requireStrict(!next && p.operations.includes(i.operation));
+  } else requireStrict(!next && (scoped || p.operations.includes(i.operation)));
   return canonical(next ? [r, next] : [r]);
 }
 const proof = z.discriminatedUnion("kind", [
@@ -315,8 +398,15 @@ export class StrictRelay {
     requireStrict(res.ok);
     return (await res.json()) as { id: string; value: unknown };
   }
+  async readOffline(id: string) {
+    digest.parse(id);
+    const { value } = await this.call("offline/read", { id });
+    requireStrict(hash(value) === id);
+    return value;
+  }
   async put(
     value:
+      | { format: "access.offline.block.1"; jwe: string }
       | Sealed
       | Pin
       | Ticket

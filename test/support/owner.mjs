@@ -81,6 +81,11 @@ export function device(label, kind = "fido") {
   const calls = [];
   usb.usb = (r) => {
     calls.push(r.action);
+    if (r.action === "offline")
+      return {
+        ...assertion(r.challenge, { derive: true }),
+        secret: key(label + "/offline").d,
+      };
     return r.action === "create"
       ? f
       : assertion(r.challenge, { derive: r.action === "derive" });

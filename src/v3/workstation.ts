@@ -6,7 +6,7 @@ import {
   createDecipheriv,
   hkdfSync,
 } from "node:crypto";
-import { checkEdit, type Snapshot } from "./catalog.js";
+import { catalog, checkEdit, type Snapshot } from "./catalog.js";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseAuthenticatorData } from "@simplewebauthn/server/helpers";
@@ -27,6 +27,7 @@ import {
   signature,
   verifyFactor,
   type Factor,
+  type Intent,
   type Pin,
   type Policy,
   type Proof,
@@ -110,6 +111,9 @@ export class InstalledFido {
   constructor(
     private confirm: Confirm,
     private python: string,
+    // Installed GUI supplies the key PIN through a private pipe, never argv.
+    // Return null for built-in UV only. Omitting the callback preserves CLI use.
+    private localPin?: () => string | null,
   ) {}
   protected usb(input: object): UsbReply {
     requireStrict(this.python.startsWith("/"));
@@ -118,20 +122,26 @@ export class InstalledFido {
         this.python,
         ["-I", fileURLToPath(new URL("../../bin/owner.py", import.meta.url))],
         {
-          input: JSON.stringify(input),
+          input: JSON.stringify(
+            this.localPin ? { ...input, pin: this.localPin() } : input,
+          ),
           timeout: 120000,
           stdio: ["pipe", "pipe", "inherit"],
         },
       ).toString(),
     );
   }
-  private derive(f: Pick<Factor, "id" | "sign">) {
+  private evaluate(
+    f: Pick<Factor, "id" | "sign">,
+    action: "derive" | "offline",
+  ) {
     const challenge = nonce();
-    const a = this.usb({ action: "derive", id: f.id, challenge });
+    const a = this.usb({ action, id: f.id, challenge });
     const auth = dec(a.auth),
       client = dec(a.client);
     requireStrict(
-      a.id === f.id &&
+      a.kind === "fido" &&
+        a.id === f.id &&
         a.secret &&
         auth[32] === 133 &&
         auth.subarray(0, 32).equals(sha(rp)) &&
@@ -148,14 +158,36 @@ export class InstalledFido {
         ),
     );
     signature(f.sign, Buffer.concat([auth, sha(client)]), a.signature);
+    return dec(a.secret, 32);
+  }
+  private derive(f: Pick<Factor, "id" | "sign">) {
     const key = createECDH("prime256v1"),
-      secret = dec(a.secret, 32);
+      secret = this.evaluate(f, "derive");
     try {
       key.setPrivateKey(secret);
       return key;
     } finally {
       secret.fill(0);
     }
+  }
+  /** Private installed-client boundary. The caller must erase the result. */
+  offlineSecret(f: Pick<Factor, "id" | "sign">, description: string) {
+    requireStrict(this.confirm(description) === true);
+    return this.evaluate(f, "offline");
+  }
+  attestRecipient(
+    f: Factor,
+    scope: Pin["policy"]["scope"],
+    parent: string,
+    salt: string,
+    key: string,
+  ) {
+    requireStrict(f.kind === "fido");
+    const body = message("offline.enroll", [scope, parent, f.id, salt, key]);
+    requireStrict(this.confirm(body.toString()) === true);
+    const proof = this.assert(f, body);
+    requireStrict(proof.kind === "fido");
+    return proof;
   }
   enroll(): Factor {
     requireStrict(
@@ -214,6 +246,26 @@ export class InstalledFido {
       ) === true,
     );
     return this.approve(before.head, id, t, draft.head);
+  }
+  approveAction(
+    before: Snapshot,
+    id: string,
+    t: Ticket,
+    expected: Intent,
+  ): Proof {
+    requireStrict(
+      before.head.policy.offline &&
+        t.request.mode === "execute" &&
+        hash(t.request.intent) === hash(expected),
+    );
+    if (expected.operation !== "vault.suspend")
+      requireStrict(
+        catalog(before).entries.some(
+          (row) =>
+            row.id === expected.item && row.revision === expected.version,
+        ),
+      );
+    return this.approve(before.head, id, t);
   }
   approve(local: Pin, id: string, t: Ticket, locallyPreparedNext?: Pin): Proof {
     const f = this.factor(local, id),

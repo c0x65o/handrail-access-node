@@ -1,0 +1,47 @@
+{
+  "manifest": {
+    "scope": {
+      "app": "fixture",
+      "tenant": "company",
+      "resource": "item",
+      "target": "independent",
+      "audience": "fixture-service",
+      "targetKey": "BFSp7HtAol0bU4iaRQpQjDbIruVv9leFalczwpURUcvjUf55USOwjDPTdVwwkRhOfAgcb0Hyco51Mpz2ZppHZDA",
+      "updateKey": "BGtZexHQTPIHpf-IRtjJN09yHyOaoxefP1ErQSo4MYl20KPCdqS3YDT2KFax9CRYlqSkrhelUToD7sf5tiBS820"
+    },
+    "head": "cFbv-r1LJpCrRGH7J6JfIH5KefA293iJb2fiYuj7dsk",
+    "revision": 2,
+    "recipientHash": "G-ANqc1Oah10KBxy0eapeRT6Tf7vNlymv-ZVDe2OU4U",
+    "format": "access.offline.1",
+    "created": 1700000000,
+    "entries": [
+      {
+        "id": "example",
+        "revision": 2,
+        "offlineHash": "NUnxdnnQWkRk9El7RQoosVs694a9pPV4PuRY2cV9tSs"
+      }
+    ]
+  },
+  "recipient": {
+    "format": "dual.1",
+    "id": "YVf-TKE__WvA9vmywi0k9Z_UaIhnM9e_OJovczEeBJs",
+    "sign": "BGmza468MHY_DfZPYotw_rZYLjFTXSTBfHBlUheZIAr5sEgiAng2M5HsK1sr0rc9WHXdhY8gzPyn7KNygBVEifo",
+    "key": "BPQ87nqa5PD5r4Nenf16yMmsQfNJ_nGXviGklN65I2TQdSS_L5bOWzRNphSlnC92mYOZBgOMgfYNadXqPtJsYhs",
+    "salt": "sp0I00AIPsvlcMx6vFz-ckXWNq9F7sR8-9dmjXiXGys",
+    "parent": "genesis",
+    "proof": {
+      "kind": "fido",
+      "id": "YVf-TKE__WvA9vmywi0k9Z_UaIhnM9e_OJovczEeBJs",
+      "signature": "MEUCIEH90nPRvv7hH5dkQaSWRquolqGmuKggwE8vm14MDI4jAiEAwGCsOc89PfHIF7gr7DZTsb6lMvMLP7zEm-8yNGV8JkA",
+      "client": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicngwd0FGcHRfYzlYNTNJR0ZkdVA4ZDlBeTJwZFptSVlmZkJwY3c2TDllYyIsIm9yaWdpbiI6Imh0dHBzOi8vb3duZXIuYWNjZXNzLmludmFsaWQiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+      "auth": "kUP8J4jjfWH8dc9k9FFr5XHrdi8_qXgftzc1BbhxMdIFAAAAAA"
+    }
+  },
+  "signature": "MEUCIQCrCSo0CHfLEchC3xXGu2xiEWVxE5jAJ4zOwJWrt87adgIgQ8VeJQF7DVcQyRM-ERMGiZrnolWzRypsQRg3RY6CRTs",
+  "blocks": [
+    {
+      "format": "access.offline.block.1",
+      "jwe": "eyJhbGciOiJFQ0RILUVTIiwiYXB1IjoiV3lKaFkyTmxjM011YjNkdVpYSXVNeUlzSW05bVpteHBibVV1YVhSbGJTSXNXeUpyU3pkbWVpMDBZakp3YVc1VlpHRkJNbE0yVVZkSk5URXpkWGxrZDFobmJsZ3hPVVJuV21oVFNsVnpJaXdpWlhoaGJYQnNaU0lzTWwxZCIsImFwdiI6IkctQU5xYzFPYWgxMEtCeHkwZWFwZVJUNlRmN3ZObHltdi1aVkRlMk9VNFUiLCJlbmMiOiJBMjU2R0NNIiwiZXBrIjp7ImNydiI6IlAtMjU2Iiwia3R5IjoiRUMiLCJ4IjoiYXJSeW5zazNvRTVTUFdNLVVtNzQ0c3YzMTlGUzY2ci1jSFhkZlpnaldTWSIsInkiOiIwR2FmWC1ERTlvZjFZTWJ0Qmc1dGd3Y3RLTVpyQTNYaUlOeElLNFNoV1R3In19..wmGS5x4O4S_LpOmO.f105DEV0iyULBghFYn3acl8.2l63rHrfjYk-0C6HQNeMiA"
+    }
+  ]
+}

@@ -220,3 +220,8 @@ export function mobileEnrollment(
     },
   };
 }
+export {
+  workstationInvitation,
+  profileRelay,
+  type ProfileIdentity,
+} from "./v3/profiles.js";

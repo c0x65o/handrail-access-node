@@ -1,3 +1,4 @@
+import { profiles } from "../v3/profiles.js";
 import { origin } from "../common.js";
 import {
   AccessError,
@@ -103,6 +104,9 @@ export class AccessClient {
       consumerSecret: env.HANDRAIL_ACCESS_CONSUMER_SECRET?.trim(),
       consumerToken: env.HANDRAIL_ACCESS_CONSUMER_TOKEN?.trim() || undefined,
     });
+  }
+  get profiles() {
+    return profiles(this.url, this.#authorization);
   }
   #post<T>(path: string, body: unknown = {}) {
     return post<T>(this.url, path, body, this.#authorization);

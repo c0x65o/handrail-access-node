@@ -45,7 +45,7 @@ export type VaultSummary = {
   scopeLabel: string;
   name: string;
   status: "not_configured" | "onboarding" | "active";
-  escrow: "pending" | "confirmed";
+  escrow: "none" | "pending" | "confirmed";
   devices: PublicDevice[];
   candidates: PublicDevice[];
   head: string;

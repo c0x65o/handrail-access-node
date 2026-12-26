@@ -38,7 +38,7 @@ export const action = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("onboard"),
     device: deviceRecord,
-    wraps: z.array(wrap).min(2).max(12),
+    wraps: z.array(wrap).min(1).max(2),
   }),
   z.strictObject({ op: z.literal("join"), device: deviceRecord }),
   z.strictObject({ op: z.enum(["enroll", "recover"]), wrap }),

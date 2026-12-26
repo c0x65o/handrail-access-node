@@ -62,7 +62,7 @@ export type Options = {
   url?: string;
   /** Relying party. Defaults to production. A ceremony that differs is refused. */
   rpId?: string;
-  /** Pin the global master's device ID so a changed escrow key is refused. */
+  /** @deprecated Ignored. New vaults never have a master recipient. */
   masterId?: string;
 };
 /**
@@ -484,6 +484,10 @@ export class UnlockedVault {
   async #candidate(c: Ceremony, id: string, confirm: ConfirmDevice) {
     const device = c.vault.candidates.find((d) => d.id === id);
     ensure(device, "candidate_not_found", 409);
+    ensure(
+      device.kind === "fido2_prf" || device.kind === "mobile_ecdh",
+      "invalid_device",
+    );
     ensure((await deviceId(device)) === id, "device_id_mismatch");
     ensure(
       await confirm(device, await pairingCode(this.vaultId, id)),
@@ -511,39 +515,36 @@ export class UnlockedVault {
 const metadataOf = ({ box, ...m }: SealedItem) => m;
 
 /**
- * Create the vault's random root in this page and wrap it to the new security
- * key, each confirmed device that already joined, and the offline global
- * master. The master is never present. Takes two touches of the new key.
+ * Wrap the new root to this everyday key and at most one confirmed phone.
+ * With no phone, finish pairing via enrollDevice before writing items.
  */
 export async function onboardVault(
   ceremony: Ceremony,
   o: Options & {
     label: string;
     userName?: string;
-    /** Called for each joined phone or spare key. Omit to onboard this key alone. */
+    /** Compare the pairing code on the joined phone. */
     confirmDevice?: ConfirmDevice;
   },
 ) {
   expect(ceremony, "onboard");
   // Keys come from the broker, not from the backend's copy of the ceremony.
   const c = await refreshCeremony(ceremony, o);
-  const { master } = c;
-  ensure(master, "master_not_registered", 409);
-  ensure((await deviceId(master)) === master.id, "device_id_mismatch");
-  ensure(!o.masterId || o.masterId === master.id, "master_mismatch");
   const others: PublicDevice[] = [];
   if (o.confirmDevice)
     for (const d of c.vault.candidates) {
+      if (d.kind !== "mobile_ecdh") continue;
       ensure((await deviceId(d)) === d.id, "device_id_mismatch");
       if (await o.confirmDevice(d, await pairingCode(c.vault.id, d.id)))
         others.push(d);
     }
+  ensure(others.length <= 1, "invalid_recipients", 400);
   const key = await registerFidoKey(c, o);
   const self: PublicDevice = { ...key.device, id: key.id };
   const root = random();
   try {
     const wraps = [];
-    for (const d of [self, ...others, master])
+    for (const d of [self, ...others])
       wraps.push(await wrapRoot(c.vault.id, d, root));
     const r = await introduce(c, o, key, {
       op: "onboard",
@@ -560,7 +561,7 @@ export async function onboardVault(
 }
 
 /**
- * Introduce a spare security key. An existing device must still admit it.
+ * Introduce the everyday or replacement security key. An existing device must still admit it.
  * If the vault already has devices, the person must recognize every one, so
  * they never join a vault that someone else set up first.
  */

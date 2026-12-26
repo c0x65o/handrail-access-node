@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { AccessClient } from "@handrail/access";
-import { registerMaster, downloadMasterEscrow } from "@handrail/access/browser";
+import {
+  onboardVault,
+  registerMaster,
+  downloadMasterEscrow,
+} from "@handrail/access/browser";
 import * as wire from "../dist/v2/wire.js";
 
 const url = "https://access.example";
@@ -85,6 +89,16 @@ async function browser(t) {
     },
   });
   t.mock.method(globalThis, "fetch", async (path, init) => {
+    if (state.onboard) {
+      if (path === url + "/v2/ceremonies/status")
+        return Response.json(state.onboard);
+      assert.equal(path, url + "/v2/ceremonies/finish");
+      state.sent = JSON.parse(init.body);
+      return Response.json({
+        vault: state.onboard.vault,
+        receipt: wire.token(),
+      });
+    }
     assert.equal(path, url + "/v2/master/ceremony/finish");
     assert.equal(init.credentials, "omit");
     assert.deepEqual(init.headers, { "content-type": "application/json" });
@@ -206,4 +220,43 @@ test("master propagates the permanent lock and refuses a mismatched response", a
   await assert.rejects(registerMaster(ceremony, { url }), {
     code: "invalid_response",
   });
+});
+
+test("everyday onboarding ignores escrow metadata and only wraps to the key and confirmed phone", async (t) => {
+  const state = await browser(t);
+  const agreement = await wire.createAgreement();
+  const record = {
+    kind: "mobile_ecdh",
+    label: "Phone",
+    publicKey: "fixture",
+    agreement: agreement.agreement,
+  };
+  const phone = { ...record, id: await wire.deviceId(record) };
+  const cold = { kind: "master_escrow", id: wire.token() };
+  state.onboard = {
+    ...ceremony,
+    operation: "onboard",
+    master: cold,
+    vault: { id: crypto.randomUUID(), devices: [], candidates: [cold, phone] },
+  };
+  const result = await onboardVault(state.onboard, {
+    url,
+    label: "Daily",
+    masterId: cold.id,
+    confirmDevice: (d) => {
+      assert.equal(d.id, phone.id);
+      return true;
+    },
+  });
+  const { actor, action } = state.sent;
+  assert.deepEqual(
+    action.wraps.map((w) => w.device),
+    [actor, phone.id],
+  );
+  assert.equal(action.device.kind, "fido2_prf");
+  assert.equal(
+    state.create.authenticatorSelection.userVerification,
+    "required",
+  );
+  result.unlocked.lock();
 });

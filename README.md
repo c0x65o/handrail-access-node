@@ -42,11 +42,22 @@ npm install "git+https://github.com/c0x65o/handrail-access-node.git#$SDK_SHA"
 | Consumer | A registered app backend, such as an MSP product. Holds a consumer credential. |
 | Tenant | One customer of a consumer, unique per consumer and external ID. |
 | Vault | A random 32-byte root key and its items. Each tenant has one `msp` vault by default. Other scope labels, such as `company:42`, create separate vaults. |
-| Device | `fido2_prf` security key, `mobile_ecdh` phone, or the global `master_escrow` key. |
+| Device | One `fido2_prf` security key and one `mobile_ecdh` phone. |
 | Ceremony | One approval. Your backend begins it, and a person's device finishes it with a ticket valid for ten minutes. |
 | Receipt | A one-use string from a finished ceremony that your backend exchanges for the committed result. |
 
-The person's browser or phone creates the root and wraps it to their security key, their confirmed phone, and the public key of the offline global master. The broker refuses a vault without the master's wrap. The master itself stays in storage.
+The browser or phone creates a random root for each new v2 vault. Either
+device can start setup. Compare pairing codes before confirming the other
+device. While only one is enrolled, the vault reports `onboarding` and
+item writes fail with `pairing_incomplete`. With both enrolled it reports
+`active` and either device can open items independently. A second device
+of the same kind must replace the old one. No global key receives a wrap.
+
+Use vault status for readiness. New vaults return `escrow: "none"` and
+`master: null`. Never check master registration or request a bootstrap
+ticket for enrollment. Keep the other device available when replacing a
+lost one. Losing both removes access to a new vault. Previously wrapped
+vaults retain their original recipients and recovery behavior.
 
 **A consumer credential can never unseal a vault its owner has set up.** It creates tenants and vaults, begins ceremonies, lists item metadata, manages grant requests and reads the audit trail for its own tenants. Ciphertext and wrapped keys are released only after an enrolled device signs that exact request. Opening them also needs that device.
 
@@ -112,7 +123,6 @@ Plain ES modules with no dependencies. The page must be on a related origin and 
 import * as access from "@handrail/access/browser";
 const { receipt, unlocked } = await access.onboardVault(ceremony, {
   label: "Daily key",
-  masterId, // recommended: pin the global master's ID
   confirmDevice: (device, code) => askPerson(`Does your phone show ${code}?`),
 });
 await access.migrateItem(migrateCeremony, items, { vault: unlocked }); // up to 200 items, one touch
@@ -132,61 +142,14 @@ The code comparison is the protection against a substituted device. Always ask a
 - There is no key attestation, so the broker cannot tell a software key from hardware at first setup. Someone holding a consumer credential could set up a vault **before** its owner does. They cannot do this to a vault that is already set up. After setup, show the owner the vault's device list, and treat an unexpected `already_onboarded` as an incident.
 - A compromised page can misuse a vault while it is unlocked. Serve these pages with a strict content security policy.
 
-## Global master (once)
+## Legacy escrow compatibility
 
-Register once before onboarding any v2 vault. Browser and workstation
-registration share a permanent lock. There is no API to replace this key.
-
-### Browser enrollment
-
-No terminal or checkout is required for the operator. Configure the broker's
-`ACCESS_MASTER_BOOTSTRAP_CONSUMERS` with the trusted consumer UUID or external
-ID and `ACCESS_RELATED_ORIGINS` with the exact HTTPS page origin. Use a trusted
-browser and page with a single dedicated roaming FIDO2 key supporting resident
-credentials, user verification and PRF.
-
-On the server, restrict the begin endpoint to the authorized owner and protect
-it against CSRF. Check `await access.master.status()` to display the current ID
-or offer enrollment. On explicit setup, return only `await access.master.begin()`
-with `Cache-Control: no-store`. Treat this ten-minute ticket as sensitive. Keep
-consumer credentials, bootstrap and platform tokens off the page.
-
-```ts
-import { registerMaster, downloadMasterEscrow } from "@handrail/access/browser";
-import type { MasterCeremony } from "@handrail/access/browser";
-
-async function enrollColdKey(ceremony: MasterCeremony) {
-  const result = await registerMaster(ceremony);
-  downloadMasterEscrow(result);
-  return result.id;
-}
-```
-
-Call from a user gesture. The page creates the resident credential, obtains a
-verified assertion and tests the PRF-sealed agreement key before submission.
-The browser handles transient key material. Only public records and the sealed
-key box enter the download. Trust all scripts on the enrollment page. Do not
-store the ticket, PRF or private key in browser storage or logs.
-
-Save `master.escrow.json` securely offline. Compare the returned ID against
-server status and pin it, then disconnect the key. On a lost response or
-`409 master_already_registered`, refresh status before any further action.
-Investigate an unexpected ID. A registered master cannot be overwritten.
-This is the v2 escrow workflow. Strict owner v3 has no master.
-
-### Workstation alternative
-
-Use a trusted, isolated workstation with one cold-storage FIDO2 key and the setup from [First use](#first-use-on-a-trusted-workstation).
-
-```sh
-read -rs -p 'Production ACCESS_BOOTSTRAP> ' ACCESS_BOOTSTRAP; export ACCESS_BOOTSTRAP
-node "$access_cli" master-register
-unset ACCESS_BOOTSTRAP
-```
-
-Keep `master.credential.json` and `master.escrow.json` with your offline records, give consumers the printed ID to pin, and return the key to storage. If an owner loses every daily device, have them join a new one, begin `recovery.recover`, and run `vault-recover` with that ticket. It asks for the code on the new device, then retires every other daily device and grant. `vault-offline kit.json <item>` opens an item from a recovery kit without the broker.
-
-The broker proves that a wrap for the registered master is present. It cannot prove that a malicious client wrapped the real root, so test a recovery kit with the master before relying on escrow.
+`access.master`, `registerMaster` and `downloadMasterEscrow` are legacy
+interfaces. `masterId` is ignored for new enrollment. Only old vaults
+with an existing escrow wrap support `recovery.recover`. New vaults
+return `recovery_unavailable`. Enroll a replacement with the surviving
+device instead. Upgrading the broker requires upgrading old enrollment
+clients that still expect a master.
 
 ## v1
 

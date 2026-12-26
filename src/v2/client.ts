@@ -231,7 +231,7 @@ export class AccessClient {
   };
   readonly recovery = {
     exportKit: (r: Who) => this.#begin("export", r),
-    /** Only the offline global master can finish this ceremony. */
+    /** Legacy escrow vaults only. New vaults use the surviving everyday factor. */
     recover: (r: Who) => this.#begin("recover", r),
   };
   readonly audit = {

@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { AccessClient } from "@handrail/access";
 import {
+  assertFidoKey,
+  registerFidoKey,
   onboardVault,
   registerMaster,
   downloadMasterEscrow,
@@ -68,7 +70,10 @@ async function browser(t) {
         state.create = publicKey;
         return {
           rawId: state.credentialId.buffer,
-          response: { getPublicKey: () => spki },
+          response: {
+            getPublicKey: () => spki,
+            ...(state.transports && { getTransports: () => state.transports }),
+          },
           getClientExtensionResults: () => ({ prf: { enabled: state.prf } }),
         };
       },
@@ -116,6 +121,65 @@ async function browser(t) {
   return state;
 }
 
+const daily = { ...ceremony, vault: { devices: [], candidates: [] } };
+
+test("everyday registration requests a security key and accepts physical or unreported transports", async (t) => {
+  const state = await browser(t);
+  for (const transports of [
+    undefined,
+    [],
+    ["usb"],
+    ["nfc"],
+    ["usb", "hybrid"],
+  ]) {
+    state.transports = transports;
+    const key = await registerFidoKey(daily, { label: "Hardware key 1" });
+    assert.equal(key.device.credentialId, wire.encode(state.credentialId));
+    assert.deepEqual(state.create.hints, ["security-key"]);
+    assert.deepEqual(state.create.authenticatorSelection, {
+      authenticatorAttachment: "cross-platform",
+      userVerification: "required",
+      residentKey: "discouraged",
+    });
+  }
+});
+
+test("registration refuses reported transports without USB or NFC", async (t) => {
+  const state = await browser(t);
+  for (const transports of [
+    ["internal"],
+    ["hybrid"],
+    ["internal", "hybrid"],
+    ["ble"],
+  ]) {
+    state.transports = transports;
+    await assert.rejects(registerFidoKey(daily, { label: "Hardware key 1" }), {
+      name: "AccessError",
+      code: "hardware_key_required",
+      status: 400,
+    });
+  }
+});
+
+test("assertion requests a security key and retains every enrolled ID with USB and NFC", async (t) => {
+  const state = await browser(t);
+  const ids = [wire.token(), wire.encode(state.credentialId), wire.token()];
+  await assertFidoKey({
+    rpId: ceremony.rpId,
+    challenge: wire.token(),
+    credentialIds: ids,
+  });
+  assert.deepEqual(state.assertion.hints, ["security-key"]);
+  assert.deepEqual(
+    state.assertion.allowCredentials,
+    ids.map((id) => ({
+      type: "public-key",
+      id: wire.decode(id),
+      transports: ["usb", "nfc"],
+    })),
+  );
+});
+
 test("resident master uses UV, signs the ticket and downloads only the sealed backup", async (t) => {
   const state = await browser(t);
   const result = await registerMaster(ceremony, { url });
@@ -131,7 +195,7 @@ test("resident master uses UV, signs the ticket and downloads only the sealed ba
   });
   assert.equal(state.assertion.userVerification, "required");
   assert.deepEqual(state.assertion.allowCredentials, [
-    { type: "public-key", id: state.credentialId },
+    { type: "public-key", id: state.credentialId, transports: ["usb", "nfc"] },
   ]);
   assert.deepEqual(
     state.assertion.extensions.prf.eval.first,

@@ -182,32 +182,37 @@ export async function registerFidoKey(
   };
 }
 
+// WebAuthn Level 3 hints are absent from the current DOM declarations.
+type SecurityKeyHint = { hints: ["security-key"] };
+
 async function createFidoCredential(
   rpId: string,
   name: string,
   known: PublicDevice[],
   residentKey: "required" | "discouraged",
 ) {
-  const credential = (await navigator.credentials.create({
-    publicKey: {
-      rp: { id: rpId, name: "Handrail Access" },
-      user: { id: random(), name, displayName: name },
-      // No attestation is used. The next assertion signs the server's ticket.
-      challenge: random(),
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
-      authenticatorSelection: {
-        authenticatorAttachment: "cross-platform",
-        userVerification: "required",
-        residentKey,
-      },
-      excludeCredentials: known
-        .filter((d) => d.credentialId)
-        .map((d) => ({
-          type: "public-key" as const,
-          id: decode(d.credentialId!),
-        })),
-      extensions: { prf: {} },
+  const publicKey: PublicKeyCredentialCreationOptions & SecurityKeyHint = {
+    hints: ["security-key"],
+    rp: { id: rpId, name: "Handrail Access" },
+    user: { id: random(), name, displayName: name },
+    // No attestation is used. The next assertion signs the server's ticket.
+    challenge: random(),
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+    authenticatorSelection: {
+      authenticatorAttachment: "cross-platform",
+      userVerification: "required",
+      residentKey,
     },
+    excludeCredentials: known
+      .filter((d) => d.credentialId)
+      .map((d) => ({
+        type: "public-key" as const,
+        id: decode(d.credentialId!),
+      })),
+    extensions: { prf: {} },
+  };
+  const credential = (await navigator.credentials.create({
+    publicKey,
   })) as PublicKeyCredential | null;
   ensure(credential, "cancelled", 400);
   ensure(
@@ -215,9 +220,15 @@ async function createFidoCredential(
     "prf_unsupported",
     400,
   );
-  const spki = (
-    credential.response as AuthenticatorAttestationResponse
-  ).getPublicKey();
+  const response = credential.response as AuthenticatorAttestationResponse;
+  const transports = response.getTransports?.() ?? [];
+  ensure(
+    transports.length === 0 ||
+      transports.some((t) => t === "usb" || t === "nfc"),
+    "hardware_key_required",
+    400,
+  );
+  const spki = response.getPublicKey();
   ensure(spki, "unsupported_key", 400);
   return { credentialId: encode(credential.rawId), publicKey: encode(spki) };
 }
@@ -299,17 +310,22 @@ export async function assertFidoKey(o: {
   credentialIds: string[];
 }): Promise<Assertion> {
   ensure(isSupported(), "webauthn_unavailable", 400);
-  const credential = (await navigator.credentials.get({
-    publicKey: {
-      rpId: o.rpId,
-      challenge: decode(o.challenge),
-      userVerification: "required",
-      allowCredentials: o.credentialIds.map((id) => ({
-        type: "public-key" as const,
+  const publicKey: PublicKeyCredentialRequestOptions & SecurityKeyHint = {
+    hints: ["security-key"],
+    rpId: o.rpId,
+    challenge: decode(o.challenge),
+    userVerification: "required",
+    allowCredentials: o.credentialIds.map<PublicKeyCredentialDescriptor>(
+      (id) => ({
+        type: "public-key",
         id: decode(id),
-      })),
-      extensions: { prf: { eval: { first: await prfInput() } } },
-    },
+        transports: ["usb", "nfc"],
+      }),
+    ),
+    extensions: { prf: { eval: { first: await prfInput() } } },
+  };
+  const credential = (await navigator.credentials.get({
+    publicKey,
   })) as PublicKeyCredential | null;
   ensure(credential, "cancelled", 400);
   const first = credential.getClientExtensionResults().prf?.results?.first;
